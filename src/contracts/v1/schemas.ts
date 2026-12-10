@@ -36,8 +36,8 @@ export const TENANT_PREFIX = `${API_PREFIX}/shops/:shopId`;
 // Params and the causal reference
 // ---------------------------------------------------------------------------
 
-export const shopParams = z.object({ shopId: z.string().uuid() });
-export const sessionParams = shopParams.extend({ id: z.string().uuid() });
+export const shopParams = z.object({ shopId: z.guid() });
+export const sessionParams = shopParams.extend({ id: z.guid() });
 
 /**
  * The photo-fetch params (E03-D05). `photoId` is a UUID and nothing else, which
@@ -46,7 +46,7 @@ export const sessionParams = shopParams.extend({ id: z.string().uuid() });
  * runs. The second half is that the path served is built from the STORED key
  * and never from a request field at all (`sessionApi.readPhoto`).
  */
-export const photoParams = sessionParams.extend({ photoId: z.string().uuid() });
+export const photoParams = sessionParams.extend({ photoId: z.guid() });
 
 /**
  * The tables a client may name as the record it was shown (040 §3.2's ladder).
@@ -78,7 +78,7 @@ export const AGAINST_TABLES = [
  */
 export const againstSchema = z.object({
   table: z.enum(AGAINST_TABLES),
-  id: z.string().uuid(),
+  id: z.guid(),
 });
 
 export type Against = z.infer<typeof againstSchema>;
@@ -181,7 +181,7 @@ export const photoKind = z.enum(["cover", "barcode", "defect"]);
 // Response DTOs
 // ---------------------------------------------------------------------------
 
-const uuid = z.string().uuid();
+const uuid = z.guid();
 const timestamp = z.string();
 
 export const shopSummary = z.object({ id: uuid, name: z.string(), slug: z.string() });
@@ -228,7 +228,7 @@ export const eventDtos = {
   candidate_set: z.object({
     id: uuid,
     method: z.string(),
-    candidates: z.unknown(),
+    candidates: z.unknown().optional(),
     created_at: timestamp,
   }),
   // No `provider`, no `model`, no `confidence`, no `cost_usd`, no `response`
@@ -253,7 +253,7 @@ export const eventDtos = {
   // `null` means 042 §6.5's counted fallback or a row older than that migration.
   human_confirmation: z.object({
     id: uuid,
-    confirmed_issue: z.unknown(),
+    confirmed_issue: z.unknown().optional(),
     source: z.string(),
     outcome: z.string().nullable(),
     supersedes_id: uuid.nullable(),
@@ -276,7 +276,7 @@ export const eventDtos = {
     id: uuid,
     source: z.string(),
     query: z.string(),
-    comps: z.unknown(),
+    comps: z.unknown().optional(),
     suggested_cents: z.number(),
     override_cents: z.number().nullable(),
     created_at: timestamp,
@@ -365,7 +365,7 @@ export const priceSourceDto = z.object({
   status: z.enum(["ok", "failed"]),
   stub: z.boolean(),
   comps_count: z.number(),
-  summary: z.unknown(),
+  summary: z.unknown().optional(),
   snapshot_id: uuid.optional(),
   error: z.string().optional(),
 });

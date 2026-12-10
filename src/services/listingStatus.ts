@@ -35,8 +35,8 @@ export const OBSERVATION_SOURCES = ["watcher", "webhook"] as const;
 export const APP_ACTOR = "app";
 
 export const listingStatusObservationInput = z.object({
-  shopId: z.string().uuid(),
-  shopifyDraftId: z.string().uuid(),
+  shopId: z.guid(),
+  shopifyDraftId: z.guid(),
   observedStatus: z.enum(OBSERVED_STATUSES),
   /**
    * The channel's actor string, stored VERBATIM as returned — never normalised,

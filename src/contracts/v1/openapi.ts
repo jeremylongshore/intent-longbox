@@ -17,79 +17,107 @@
 // constructor it does not know (the `default` branch below), so the failure mode
 // is a loud build error rather than a silently wrong artifact — which is the
 // property that matters, and the one a generic converter would also owe.
-import type { z, ZodTypeAny } from "zod";
+import type { ZodType } from "zod";
 import { ERROR_CODES, ERROR_CODE_NAMES } from "./errors.js";
 import { ROUTES, ROUTE_ALLOWLIST, type RouteSpec } from "./routes.js";
 
 export type JsonSchema = Record<string, unknown>;
 
+// Zod 4 keeps a schema's definition at `_zod.def`, discriminated by `type` (Zod 3 used
+// `_def.typeName`). This reads only the fields the constructors below need.
 interface ZodDefLike {
-  typeName: string;
+  type: string;
+  checks?: Array<{ _zod: { def: { check: string; format?: string; minimum?: number; maximum?: number } } }>;
   [key: string]: unknown;
 }
 
-function def(schema: ZodTypeAny): ZodDefLike {
-  return (schema as unknown as { _def: ZodDefLike })._def;
+interface ZodInternals {
+  _zod: { def: ZodDefLike; optin?: "optional" | "defaulted" };
+}
+
+function internals(schema: ZodType): ZodInternals["_zod"] {
+  return (schema as unknown as ZodInternals)._zod;
 }
 
 /** Zod → JSON Schema for the constructors this contract uses, and no others. */
-export function toJsonSchema(schema: ZodTypeAny): JsonSchema {
-  const d = def(schema);
-  switch (d.typeName) {
-    case "ZodString": {
-      const checks = (d["checks"] ?? []) as Array<{ kind: string; value?: number }>;
+export function toJsonSchema(schema: ZodType): JsonSchema {
+  const d = internals(schema).def;
+  const checks = (d.checks ?? []).map((c) => c._zod.def);
+  switch (d.type) {
+    case "string": {
       const out: JsonSchema = { type: "string" };
-      for (const c of checks) {
-        if (c.kind === "uuid") out["format"] = "uuid";
-        if (c.kind === "min" && typeof c.value === "number") out["minLength"] = c.value;
-        if (c.kind === "max" && typeof c.value === "number") out["maxLength"] = c.value;
+      // A top-level format schema (`z.guid()`) carries its format on the def itself;
+      // `z.string().uuid()`-style formats arrive as checks. Read both.
+      const self = d as unknown as { check?: string; format?: string };
+      for (const c of [
+        ...(self.check ? [{ check: self.check, format: self.format }] : []),
+        ...checks,
+      ] as Array<{
+        check: string;
+        format?: string;
+        minimum?: number;
+        maximum?: number;
+      }>) {
+        // `z.guid()` (any 8-4-4-4-12 hex) keeps Zod 3 `.uuid()` semantics; both are format uuid on the wire.
+        if (c.check === "string_format" && (c.format === "uuid" || c.format === "guid"))
+          out["format"] = "uuid";
+        if (c.check === "min_length" && typeof c.minimum === "number") out["minLength"] = c.minimum;
+        if (c.check === "max_length" && typeof c.maximum === "number") out["maxLength"] = c.maximum;
       }
       return out;
     }
-    case "ZodNumber": {
-      const checks = (d["checks"] ?? []) as Array<{ kind: string }>;
-      return checks.some((c) => c.kind === "int") ? { type: "integer" } : { type: "number" };
-    }
-    case "ZodBoolean":
+    case "number":
+      return checks.some(
+        (c) => c.check === "number_format" && (c.format === "safeint" || c.format === "int32")
+      )
+        ? { type: "integer" }
+        : { type: "number" };
+    case "boolean":
       return { type: "boolean" };
-    case "ZodUnknown":
-    case "ZodAny":
+    case "unknown":
+    case "any":
       return {};
-    case "ZodLiteral":
-      return { const: d["value"] };
-    case "ZodEnum":
-      return { type: "string", enum: [...(d["values"] as string[])] };
-    case "ZodArray":
-      return { type: "array", items: toJsonSchema(d["type"] as ZodTypeAny) };
-    case "ZodRecord":
-      return { type: "object", additionalProperties: toJsonSchema(d["valueType"] as ZodTypeAny) };
-    case "ZodNullable":
-      return { anyOf: [toJsonSchema(d["innerType"] as ZodTypeAny), { type: "null" }] };
-    case "ZodOptional":
-    case "ZodDefault":
-      return toJsonSchema(d["innerType"] as ZodTypeAny);
-    case "ZodEffects":
-      return toJsonSchema(d["schema"] as ZodTypeAny);
-    case "ZodObject": {
-      const shape = (schema as unknown as z.AnyZodObject).shape as Record<string, ZodTypeAny>;
+    case "literal": {
+      const values = d["values"] as unknown[];
+      if (values.length !== 1) {
+        throw new Error("openapi: multi-value z.literal is not supported; add it to toJsonSchema.");
+      }
+      return { const: values[0] };
+    }
+    case "enum":
+      return { type: "string", enum: Object.values(d["entries"] as Record<string, string>) };
+    case "array":
+      return { type: "array", items: toJsonSchema(d["element"] as ZodType) };
+    case "record":
+      return { type: "object", additionalProperties: toJsonSchema(d["valueType"] as ZodType) };
+    case "nullable":
+      return { anyOf: [toJsonSchema(d["innerType"] as ZodType), { type: "null" }] };
+    case "optional":
+    case "default":
+      return toJsonSchema(d["innerType"] as ZodType);
+    case "object": {
+      // A `.refine()` in Zod 4 adds a custom check to this same object instead of wrapping
+      // it (Zod 3's ZodEffects), so refined objects arrive here directly.
+      const shape = d["shape"] as Record<string, ZodType>;
       const properties: JsonSchema = {};
       const required: string[] = [];
       for (const [key, value] of Object.entries(shape)) {
         properties[key] = toJsonSchema(value);
-        // `isOptional()` and NOT a typeName check. Zod treats several shapes as
-        // optional that are not spelled `ZodOptional` — a bare `z.unknown()` is
-        // the one in this contract, and the first version marked every
-        // `z.unknown()` REQUIRED. An artifact that says a field must be present
-        // when the validator accepts its absence is a contract that lies in the
-        // direction a partner would build against.
-        if (!value.isOptional()) required.push(key);
+        // Required-ness comes from what the validator accepts, NOT from the constructor
+        // name. Zod 4 marks a key the object may omit with `optin` ("optional" for
+        // `.optional()`, "defaulted" for `.default()`). A bare `z.unknown()` carries no
+        // optin and IS rejected when absent in Zod 4 (Zod 3 accepted it), so it is listed
+        // as required. An artifact that disagrees with the validator in either direction
+        // is a contract that lies.
+        if (internals(value).optin === undefined) required.push(key);
       }
       // `additionalProperties: false` is a CLAIM that unknown keys are rejected,
       // and only `.strict()` rejects them — a plain `z.object()` STRIPS them and
       // a passthrough keeps them. Saying false for a stripping schema describes a
       // stricter API than the one that runs, which is how a client learns to fear
-      // a field the server would have ignored.
-      const strict = d["unknownKeys"] === "strict";
+      // a field the server would have ignored. In Zod 4 `.strict()` sets a `never` catchall.
+      const catchall = d["catchall"] as ZodType | undefined;
+      const strict = catchall !== undefined && internals(catchall).def.type === "never";
       const out: JsonSchema = {
         type: "object",
         properties,
@@ -100,7 +128,7 @@ export function toJsonSchema(schema: ZodTypeAny): JsonSchema {
     }
     default:
       throw new Error(
-        `openapi: unsupported Zod constructor ${d.typeName}. Add it to toJsonSchema rather than ` +
+        `openapi: unsupported Zod constructor ${d.type}. Add it to toJsonSchema rather than ` +
           `letting the generated artifact describe a fiction (042 §3.3 property 3).`
       );
   }

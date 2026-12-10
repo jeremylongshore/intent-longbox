@@ -9,14 +9,16 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { toJsonSchema } from "../src/contracts/v1/openapi.js";
 
-describe("required-ness comes from isOptional(), not from a typeName check", () => {
-  it("treats a BARE z.unknown() as optional — the case that was wrong", () => {
-    // Zod accepts `{}` for `z.object({ a: z.unknown() })`: `unknown` is optional
-    // even though its `typeName` is not `ZodOptional`. The first version listed
-    // it as REQUIRED, which describes a stricter API than the one that runs — in
-    // the direction a partner would build against.
-    expect(z.object({ a: z.unknown() }).safeParse({}).success).toBe(true);
-    expect(toJsonSchema(z.object({ a: z.unknown() }))["required"]).toBeUndefined();
+describe("required-ness follows what the validator accepts, not a typeName check", () => {
+  it("lists a BARE z.unknown() as required, because Zod 4 rejects its absence", () => {
+    // Zod 3 accepted `{}` for `z.object({ a: z.unknown() })`; Zod 4 does not. The
+    // artifact must agree with the validator either way, so the converter reads Zod's
+    // own key-optionality (`optin`) instead of guessing from the constructor. Contract
+    // fields that may be omitted are spelled `z.unknown().optional()`.
+    expect(z.object({ a: z.unknown() }).safeParse({}).success).toBe(false);
+    expect(toJsonSchema(z.object({ a: z.unknown() }))["required"]).toEqual(["a"]);
+    expect(z.object({ a: z.unknown().optional() }).safeParse({}).success).toBe(true);
+    expect(toJsonSchema(z.object({ a: z.unknown().optional() }))["required"]).toBeUndefined();
   });
 
   it("keeps a plain field required and drops an .optional() one", () => {
@@ -81,7 +83,10 @@ describe("the constructors this contract actually uses", () => {
 
   it("converts arrays, records, literals and unknown", () => {
     expect(toJsonSchema(z.array(z.string()))).toEqual({ type: "array", items: { type: "string" } });
-    expect(toJsonSchema(z.record(z.unknown()))).toEqual({ type: "object", additionalProperties: {} });
+    expect(toJsonSchema(z.record(z.string(), z.unknown()))).toEqual({
+      type: "object",
+      additionalProperties: {},
+    });
     expect(toJsonSchema(z.literal("accepted"))).toEqual({ const: "accepted" });
     expect(toJsonSchema(z.unknown())).toEqual({});
   });
